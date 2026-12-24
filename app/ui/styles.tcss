@@ -1,0 +1,1010 @@
+/* ==========================================================================
+   TIDM // SHARP RECTANGULAR EDITORIAL DESIGN SYSTEM
+   Clean straight-edge solid & outlined buttons (zero rounded clutter).
+   Seamless canvas-matched text inputs (no tinted box background).
+   Themes (saved in ./data/settings.json):
+     PAPER (default B/W) · OBSIDIAN · VOLT · ACID · COBALT
+   ========================================================================== */
+
+Screen {
+    background: $background;
+    color: $foreground;
+    layers: base overlay;
+    overflow: hidden;
+}
+
+* {
+    scrollbar-background: $background;
+    scrollbar-color: $foreground;
+    scrollbar-color-hover: $foreground;
+    scrollbar-color-active: $foreground;
+    scrollbar-size-vertical: 1;
+}
+
+/* ── Top Navigation Bar ─────────────────────────────────────────────────── */
+#top-nav {
+    height: 4;
+    width: 100%;
+    background: $background;
+    padding: 1 5 0 5;
+    layout: horizontal;
+    align: left middle;
+}
+
+#nav-left {
+    width: 1fr;
+    height: 2;
+    layout: horizontal;
+    align: left middle;
+}
+
+#nav-mark {
+    width: 4;
+    height: 2;
+    color: $foreground;
+    text-style: bold;
+    margin-right: 4;
+}
+
+.nav-link {
+    height: 1;
+    min-width: 6;
+    width: auto;
+    background: transparent;
+    color: $foreground;
+    border: none;
+    padding: 0 1;
+    margin: 0 3 0 0;
+    text-style: none;
+    content-align: center middle;
+}
+
+.nav-link.active-nav {
+    text-style: bold underline;
+}
+
+.nav-link:hover, .nav-link:focus {
+    background: $btn-solid-bg;
+    color: $btn-solid-fg;
+    border: none;
+}
+
+#nav-right {
+    width: auto;
+    height: 2;
+    layout: horizontal;
+    align: right middle;
+}
+
+#nav-speed {
+    width: auto;
+    color: $foreground;
+    padding-left: 2;
+}
+
+/* ── HOME View: Organized, Balanced Grid with Generous Negative Space ───── */
+#home-view {
+    width: 100%;
+    height: 1fr;
+    background: $background;
+    padding: 0 6;
+    overflow-y: auto;
+    align: center top;
+}
+
+#home-view.hidden {
+    display: none;
+}
+
+/* Full-width geometric pixel-block wordmark */
+#wordmark-band {
+    width: 100%;
+    height: 7;
+    margin-top: 2;
+    margin-bottom: 4;
+    align: center middle;
+    content-align: center middle;
+}
+
+#hero-wordmark {
+    width: auto;
+    height: 7;
+    color: $foreground;
+    text-style: bold;
+    text-align: center;
+}
+
+/* Centered balanced 2-column stage with generous negative space on both sides */
+#hero-stage {
+    width: 100%;
+    height: auto;
+    align: center top;
+}
+
+#hero-grid {
+    width: 86;
+    max-width: 100%;
+    height: auto;
+    layout: horizontal;
+    align: left middle;
+}
+
+#seal-col {
+    width: 24;
+    height: auto;
+    padding: 0 4 0 0;
+    align: center middle;
+}
+
+#seal-badge {
+    width: auto;
+    color: $foreground;
+    text-style: bold;
+}
+
+#action-col {
+    width: 60;
+    height: auto;
+    align: left top;
+}
+
+#hero-headline {
+    width: 100%;
+    color: $foreground;
+    text-style: bold;
+    margin-bottom: 1;
+}
+
+/* Paste Bar — pure canvas background, razor-sharp 60-col alignment */
+#paste-box {
+    width: 60;
+    max-width: 100%;
+    height: 3;
+    background: $background;
+    border: solid $hairline;
+    layout: horizontal;
+    align: left middle;
+    padding: 0 1;
+    margin-bottom: 1;
+}
+
+#paste-box:focus-within {
+    background: $background;
+    border: solid $foreground;
+}
+
+#paste-prompt {
+    width: auto;
+    height: 1;
+    background: $background;
+    color: $foreground;
+    text-style: bold;
+    padding-right: 1;
+}
+
+#url-input {
+    width: 1fr;
+    height: 1;
+    background: $background;
+    color: $foreground;
+    border: none;
+    padding: 0;
+}
+
+#url-input:focus {
+    background: $background;
+    color: $foreground;
+    border: none;
+    text-style: none;
+}
+
+#url-input.-placeholder {
+    color: $muted-ink;
+}
+
+/* Equal-width button pair: 29 + 2 gap + 29 = 60 (aligned dead-on with paste box!) */
+#cta-row {
+    width: 60;
+    max-width: 100%;
+    height: 3;
+    layout: horizontal;
+    align: left middle;
+}
+
+/* ── Global Sharp Rectangular Buttons: sleek height 3, outlined -> filled ─ */
+Button {
+    height: 3;
+    min-width: 12;
+    border: solid $foreground;
+    background: transparent;
+    background-tint: transparent;
+    color: $foreground;
+    text-style: bold;
+    text-align: center;
+    content-align: center middle;
+    padding: 0 2;
+    margin: 0 1 0 0;
+}
+
+Button:hover, Button:focus, Button.-active {
+    background: $btn-solid-bg;
+    background-tint: transparent;
+    color: $btn-solid-fg;
+    border: solid $btn-solid-bg;
+}
+
+Button.cta-btn {
+    width: 29;
+    height: 3;
+    min-width: 24;
+    background: transparent;
+    background-tint: transparent;
+    color: $foreground;
+    border: solid $foreground;
+    padding: 0 2;
+    margin: 0;
+    text-style: bold;
+    text-align: center;
+    content-align: center middle;
+}
+
+Button.cta-right {
+    margin-left: 2;
+}
+
+Button.cta-btn:hover, Button.cta-btn:focus, Button.cta-btn.-active {
+    background: $btn-solid-bg;
+    background-tint: transparent;
+    color: $btn-solid-fg;
+    border: solid $btn-solid-bg;
+}
+
+Button.btn-solid, Button.btn-outline {
+    background: transparent;
+    background-tint: transparent;
+    color: $foreground;
+    border: solid $foreground;
+}
+
+Button.btn-solid:hover, Button.btn-solid:focus,
+Button.btn-outline:hover, Button.btn-outline:focus {
+    background: $btn-solid-bg;
+    background-tint: transparent;
+    color: $btn-solid-fg;
+    border: solid $btn-solid-bg;
+}
+
+Button.selected {
+    background: $btn-solid-bg;
+    background-tint: transparent;
+    color: $btn-solid-fg;
+    border: solid $btn-solid-bg;
+}
+
+Button.selected:hover, Button.selected:focus {
+    background: $btn-solid-bg;
+    background-tint: transparent;
+    color: $btn-solid-fg;
+    border: solid $btn-solid-bg;
+}
+
+Button.btn-wide {
+    min-width: 18;
+}
+
+Button.preset-pill {
+    min-width: 12;
+    padding: 0 1;
+    margin: 0 1 0 0;
+}
+
+Button:disabled {
+    background: transparent;
+    color: $muted-ink;
+    border: solid $hairline;
+}
+
+/* Single-line Clipboard Banner on Home */
+#clipboard-banner {
+    display: none;
+    width: 60;
+    max-width: 100%;
+    height: 5;
+    background: $surface;
+    border-left: thick $foreground;
+    padding: 1 2;
+    margin-top: 2;
+    layout: horizontal;
+    align: left middle;
+}
+
+#clipboard-banner.visible {
+    display: block;
+}
+
+#clipboard-text {
+    width: 1fr;
+    height: 1;
+    color: $foreground;
+    text-style: bold;
+    padding-right: 1;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+}
+
+#btn-clip-inspect, #btn-clip-dismiss {
+    min-width: 12;
+    margin: 0 0 0 1;
+}
+
+/* ── QUEUE View ─────────────────────────────────────────────────────────── */
+#queue-view {
+    display: none;
+    width: 100%;
+    height: 1fr;
+    background: $background;
+    padding: 2 5 1 5;
+}
+
+#queue-view.visible {
+    display: block;
+}
+
+#queue-top-bar {
+    width: 100%;
+    height: 1;
+    layout: horizontal;
+    align: left middle;
+    margin-bottom: 1;
+}
+
+#queue-heading {
+    width: 1fr;
+    color: $foreground;
+    text-style: bold;
+}
+
+#queue-summary {
+    width: auto;
+    color: $muted-ink;
+    text-style: bold;
+}
+
+#queue-filter-bar {
+    width: 100%;
+    height: 2;
+    layout: horizontal;
+    align: left middle;
+    margin-bottom: 1;
+    border-bottom: solid $hairline;
+}
+
+#filter-chips {
+    width: 1fr;
+    height: 1;
+    layout: horizontal;
+    align: left middle;
+}
+
+.filter-chip {
+    height: 1;
+    min-width: 6;
+    width: auto;
+    background: transparent;
+    color: $muted-ink;
+    border: none;
+    padding: 0 1;
+    margin: 0 2 0 0;
+    text-style: bold;
+    content-align: center middle;
+}
+
+.filter-chip.active-nav {
+    color: $foreground;
+    text-style: bold underline;
+}
+
+.filter-chip:hover, .filter-chip:focus {
+    background: $btn-solid-bg;
+    color: $btn-solid-fg;
+    border: none;
+}
+
+#queue-search-input {
+    width: 30;
+    height: 1;
+    background: $background;
+    color: $foreground;
+    border: none;
+    padding: 0 1;
+}
+
+#queue-search-input:focus {
+    background: $background;
+    color: $foreground;
+    border: none;
+}
+
+#queue-search-input.-placeholder {
+    color: $muted-ink;
+}
+
+#queue-scroll {
+    height: 1fr;
+    width: 100%;
+    background: $background;
+}
+
+#empty-state {
+    width: 100%;
+    height: auto;
+    padding: 3 4;
+    background: $surface;
+    border-left: thick $foreground;
+    margin-top: 1;
+}
+
+#empty-title {
+    color: $foreground;
+    text-style: bold;
+    margin-bottom: 1;
+}
+
+#empty-sub {
+    color: $muted-ink;
+}
+
+/* ── Fast Scannable Job Card (aligned icon tile + date/time + check) ───── */
+JobCard {
+    width: 100%;
+    height: auto;
+    background: $surface;
+    border-left: thick $foreground;
+    padding: 1 2;
+    margin-bottom: 1;
+}
+
+JobCard:hover {
+    background: $panel;
+}
+
+JobCard.card-active, JobCard.card-seeding {
+    border-left: thick $status-ok;
+}
+
+JobCard.card-paused {
+    border-left: thick $status-warn;
+}
+
+JobCard.card-failed {
+    border-left: thick $status-err;
+}
+
+.job-layout {
+    width: 100%;
+    height: auto;
+    min-height: 6;
+    layout: horizontal;
+    align: left middle;
+}
+
+.job-icon-col {
+    width: 10;
+    height: 6;
+    margin-right: 2;
+    background: $background;
+    padding: 1 1;
+    align: center middle;
+    content-align: center middle;
+}
+
+.job-icon-img {
+    width: 8;
+    height: 3;
+}
+
+.job-icon-fallback {
+    width: 8;
+    height: 3;
+    color: $foreground;
+    text-style: bold;
+    text-align: center;
+    content-align: center middle;
+}
+
+.job-icon-label {
+    width: 8;
+    height: 1;
+    color: $muted-ink;
+    text-style: bold;
+    text-align: center;
+}
+
+.job-main-col {
+    width: 1fr;
+    height: auto;
+}
+
+.job-top-row {
+    width: 100%;
+    height: 1;
+    layout: horizontal;
+    align: left middle;
+    margin-bottom: 0;
+}
+
+.job-title {
+    width: 1fr;
+    color: $foreground;
+    text-style: bold;
+    padding-right: 2;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+}
+
+.engine-badge {
+    width: auto;
+    min-width: 8;
+    height: 1;
+    padding: 0 1;
+    background: $btn-solid-bg;
+    color: $btn-solid-fg;
+    text-style: bold;
+    text-align: center;
+    margin-right: 2;
+}
+
+.status-badge {
+    width: auto;
+    min-width: 10;
+    height: 1;
+    text-style: bold;
+    text-align: right;
+}
+
+.status-active, .status-seeding {
+    color: $status-ok;
+}
+
+.status-paused {
+    color: $status-warn;
+}
+
+.status-failed {
+    color: $status-err;
+}
+
+.job-progress-row {
+    width: 100%;
+    height: 1;
+    layout: horizontal;
+    align: left middle;
+    margin-bottom: 0;
+}
+
+.job-bar {
+    width: 1fr;
+    height: 1;
+    text-wrap: nowrap;
+    overflow: hidden;
+}
+
+.job-pct {
+    width: 8;
+    height: 1;
+    text-align: right;
+    color: $foreground;
+    text-style: bold;
+}
+
+.job-meta {
+    width: 100%;
+    height: 1;
+    color: $muted-ink;
+    margin-bottom: 0;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+}
+
+.job-error {
+    width: 100%;
+    height: auto;
+    color: $status-err;
+    text-style: bold;
+    margin-bottom: 0;
+}
+
+.job-check-note {
+    width: 100%;
+    height: 1;
+    text-style: bold;
+    margin-bottom: 0;
+}
+
+.job-check-note.check-ok {
+    color: $status-ok;
+}
+
+/* Explicitly non-red calm warning when a downloaded file was moved or deleted */
+.job-check-note.check-missing {
+    color: $muted-ink;
+}
+
+.job-actions {
+    width: 100%;
+    height: 3;
+    layout: horizontal;
+    align: left middle;
+    margin-bottom: 0;
+}
+
+Button.btn-check {
+    min-width: 11;
+}
+
+.actions-spacer {
+    width: 1fr;
+    height: 1;
+}
+
+Button.btn-seed {
+    min-width: 19;
+    margin: 0;
+}
+
+/* ── Quiet Footer Strip (Engines · Status Toast · Shortcuts) ────────────── */
+#footer-bar {
+    height: 2;
+    width: 100%;
+    background: $background;
+    padding: 0 6 1 6;
+    layout: horizontal;
+    align: left middle;
+}
+
+#seal-engines {
+    width: auto;
+    color: $muted-ink;
+    padding-right: 3;
+}
+
+#status-toast {
+    width: 1fr;
+    color: $muted-ink;
+    text-align: center;
+}
+
+#key-hints {
+    width: auto;
+    color: $muted-ink;
+}
+
+/* ── Modals ─────────────────────────────────────────────────────────────── */
+InspectModal, ConfirmModal, LoadingModal, ThemeModal {
+    align: center middle;
+    background: rgba(0, 0, 0, 0.55);
+}
+
+#inspect-dialog {
+    width: 96%;
+    max-width: 126;
+    height: 94%;
+    max-height: 46;
+    background: $background;
+    border: solid $foreground;
+    padding: 1 2;
+    layout: vertical;
+}
+
+#inspect-header {
+    width: 100%;
+    height: 2;
+    border-bottom: solid $hairline;
+    margin-bottom: 1;
+    layout: horizontal;
+    align: left middle;
+}
+
+#inspect-heading {
+    width: 1fr;
+    color: $foreground;
+    text-style: bold;
+}
+
+#inspect-body {
+    height: 1fr;
+    width: 100%;
+    layout: horizontal;
+    overflow: hidden;
+}
+
+#inspect-left {
+    width: 40;
+    min-width: 34;
+    height: 100%;
+    border-right: solid $hairline;
+    padding-right: 2;
+    margin-right: 2;
+    align: center top;
+}
+
+#thumb-frame {
+    width: 38;
+    height: 14;
+    background: $surface;
+    align: center middle;
+    content-align: center middle;
+    margin-bottom: 1;
+}
+
+#thumb-ascii {
+    color: $foreground;
+    text-style: bold;
+    text-align: center;
+}
+
+#inspect-left-meta {
+    width: 100%;
+    color: $muted-ink;
+    text-align: left;
+    padding: 0 1;
+}
+
+#inspect-caps {
+    width: 100%;
+    color: $foreground;
+    text-style: bold;
+    padding: 1 1 0 1;
+}
+
+#inspect-right {
+    width: 1fr;
+    height: 100%;
+    overflow-y: auto;
+    padding-right: 1;
+}
+
+#inspect-title {
+    color: $foreground;
+    text-style: bold;
+    margin-bottom: 0;
+}
+
+#inspect-meta {
+    color: $muted-ink;
+    margin-bottom: 1;
+}
+
+#inspect-warning {
+    display: none;
+    color: $status-warn;
+    background: $surface;
+    border-left: thick $status-warn;
+    padding: 0 1;
+    margin-bottom: 1;
+}
+
+#inspect-warning.visible {
+    display: block;
+}
+
+.section-label {
+    color: $muted-ink;
+    text-style: bold;
+    margin-top: 1;
+    margin-bottom: 0;
+}
+
+.section-label.tight {
+    margin-top: 0;
+}
+
+.preset-row {
+    width: 100%;
+    height: 3;
+    layout: horizontal;
+    margin-top: 0;
+    margin-bottom: 0;
+}
+
+.toggle-row {
+    width: 100%;
+    height: 1;
+    layout: horizontal;
+    align: left middle;
+    margin-top: 1;
+    margin-bottom: 0;
+}
+
+Checkbox {
+    background: $background;
+    color: $foreground;
+    border: none;
+    padding: 0 2 0 0;
+}
+
+Checkbox:focus {
+    text-style: bold;
+    color: $foreground;
+}
+
+#format-select {
+    width: 100%;
+    margin-bottom: 1;
+    background: $background;
+    color: $foreground;
+    border: solid $foreground;
+}
+
+#torrent-files-box {
+    width: 100%;
+    height: auto;
+    max-height: 12;
+    background: $surface;
+    padding: 0 1;
+    margin-bottom: 1;
+    overflow-y: auto;
+}
+
+#dest-row {
+    width: 100%;
+    height: auto;
+    layout: horizontal;
+    align: left middle;
+}
+
+#dest-input {
+    width: 1fr;
+    height: 3;
+    background: $background;
+    color: $foreground;
+    border: solid $hairline;
+    padding: 0 2;
+    margin-right: 1;
+}
+
+#dest-input:focus {
+    background: $background;
+    color: $foreground;
+    border: solid $foreground;
+}
+
+#dest-error {
+    color: $status-err;
+    text-style: bold;
+    height: auto;
+}
+
+#inspect-footer {
+    width: 100%;
+    height: auto;
+    border-top: solid $hairline;
+    padding-top: 1;
+    margin-top: 1;
+    layout: horizontal;
+    align: right middle;
+}
+
+/* ── Theme Picker Modal (clean flat editorial table matching HOME 1:1) ─── */
+#theme-dialog {
+    width: 84;
+    max-width: 94%;
+    height: auto;
+    background: $background;
+    border: solid $foreground;
+    padding: 1 3;
+}
+
+#theme-header {
+    width: 100%;
+    height: 2;
+    border-bottom: solid $hairline;
+    margin-bottom: 1;
+    layout: horizontal;
+    align: left middle;
+}
+
+#theme-filters {
+    width: 100%;
+    height: 2;
+    layout: horizontal;
+    align: left middle;
+    margin-bottom: 1;
+    border-bottom: solid $hairline;
+}
+
+#theme-title {
+    width: 1fr;
+    color: $foreground;
+    text-style: bold;
+}
+
+#theme-subtitle {
+    width: auto;
+    color: $muted-ink;
+}
+
+#theme-list {
+    width: 100%;
+    height: 18;
+    max-height: 18;
+    margin-bottom: 1;
+    overflow-y: auto;
+}
+
+.theme-row {
+    width: 100%;
+    height: 3;
+    background: transparent;
+    padding: 0;
+    margin: 0;
+    layout: horizontal;
+    align: left middle;
+}
+
+.theme-swatch {
+    width: 15;
+    height: 3;
+    content-align: left middle;
+    margin-right: 2;
+}
+
+.theme-name {
+    width: 12;
+    height: 3;
+    content-align: left middle;
+    color: $foreground;
+    text-style: bold;
+}
+
+.theme-desc {
+    width: 1fr;
+    height: 3;
+    content-align: left middle;
+    color: $muted-ink;
+}
+
+.theme-btn {
+    width: 14;
+    min-width: 14;
+    height: 3;
+    margin: 0;
+    padding: 0 1;
+}
+
+#theme-footer {
+    width: 100%;
+    height: auto;
+    border-top: solid $hairline;
+    padding-top: 1;
+    layout: horizontal;
+    align: right middle;
+}
+
+/* ── Confirm / Loading Modals ───────────────────────────────────────────── */
+#confirm-dialog, #loading-dialog {
+    width: 68;
+    max-width: 90%;
+    height: auto;
+    background: $background;
+    border: solid $foreground;
+    padding: 2 3;
+}
+
+#confirm-title, #loading-title {
+    color: $foreground;
+    text-style: bold;
+    margin-bottom: 1;
+}
+
+#confirm-body, #loading-body {
+    color: $muted-ink;
+    margin-bottom: 2;
+}
+
+#confirm-actions {
+    width: 100%;
+    height: auto;
+    layout: horizontal;
+    align: right middle;
+}

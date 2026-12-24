@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>TIDM</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #101010;
+      color: #EAEAEA;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      overflow: hidden;
+    }
+    .panel {
+      width: 304px;
+      padding: 18px 20px;
+      background: #101010;
+    }
+    .head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .head img {
+      width: 20px;
+      height: 20px;
+      display: block;
+    }
+    h1 {
+      margin: 0;
+      font-size: 13px;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      font-weight: 700;
+    }
+    p {
+      margin: 0 0 14px 0;
+      font-size: 11px;
+      color: #8C8C8C;
+      line-height: 1.5;
+    }
+    button.action-btn {
+      width: 100%;
+      padding: 10px 14px;
+      background: transparent;
+      color: #EAEAEA;
+      border: 1px solid #EAEAEA;
+      border-radius: 0;
+      font-family: inherit;
+      font-weight: 700;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      cursor: pointer;
+    }
+    button.action-btn:hover, button.action-btn:focus {
+      background: #EAEAEA;
+      color: #101010;
+      outline: none;
+    }
+    .divider {
+      height: 1px;
+      background: #2C2C2C;
+      margin: 14px 0;
+    }
+    .media-box {
+      display: none;
+      border-left: 2px solid #00E066;
+      padding-left: 10px;
+    }
+    .media-box.visible {
+      display: block;
+    }
+    .media-box.paused {
+      border-left-color: #FFB020;
+    }
+    .media-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      margin-bottom: 4px;
+    }
+    .media-state {
+      font-weight: 700;
+      color: #00E066;
+    }
+    .media-box.paused .media-state {
+      color: #FFB020;
+    }
+    .media-kind {
+      color: #8C8C8C;
+    }
+    .media-title {
+      font-size: 11px;
+      color: #EAEAEA;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-bottom: 10px;
+    }
+    .media-empty {
+      font-size: 10px;
+      color: #6E6E6E;
+      letter-spacing: 0.02em;
+    }
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .toggle-copy {
+      flex: 1;
+      min-width: 0;
+    }
+    .toggle-label {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: #EAEAEA;
+      margin-bottom: 2px;
+    }
+    .toggle-sub {
+      font-size: 10px;
+      color: #8C8C8C;
+      line-height: 1.35;
+    }
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 44px;
+      height: 22px;
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+      position: absolute;
+    }
+    .track {
+      position: absolute;
+      inset: 0;
+      background: transparent;
+      border: 1px solid #EAEAEA;
+      transition: background 0.14s ease;
+    }
+    .thumb {
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      width: 14px;
+      height: 14px;
+      background: #EAEAEA;
+      transition: transform 0.14s ease, background 0.14s ease;
+    }
+    .switch input:checked + .track {
+      background: #EAEAEA;
+    }
+    .switch input:checked + .track .thumb {
+      transform: translateX(22px);
+      background: #101010;
+    }
+    .switch input:focus-visible + .track {
+      outline: 1px solid #EAEAEA;
+      outline-offset: 2px;
+    }
+    #status {
+      margin-top: 10px;
+      font-size: 10px;
+      min-height: 14px;
+      color: #8C8C8C;
+      letter-spacing: 0.03em;
+    }
+    .ok { color: #00E066; }
+    .err { color: #FF4D4D; }
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <div class="head">
+      <img src="icons/icon32.png" alt="TIDM" />
+      <h1>TIDM</h1>
+    </div>
+    <p>Send the active page, playing media, or right-click any link or image.</p>
+    <button id="sendBtn" class="action-btn">↓ &nbsp;SEND ACTIVE TAB</button>
+
+    <div class="divider"></div>
+
+    <div id="mediaEmpty" class="media-empty">No playing video or audio detected on this tab.</div>
+    <div id="mediaBox" class="media-box">
+      <div class="media-meta">
+        <span id="mediaState" class="media-state">● PLAYING</span>
+        <span id="mediaKind" class="media-kind">VIDEO</span>
+      </div>
+      <div id="mediaTitle" class="media-title"></div>
+      <button id="sendMediaBtn" class="action-btn">↓ &nbsp;DOWNLOAD MEDIA</button>
+    </div>
+
+    <div class="divider"></div>
+
+    <div class="toggle-row">
+      <div class="toggle-copy">
+        <div class="toggle-label">Auto-Capture Downloads</div>
+        <div class="toggle-sub">Route new HTTP downloads to TIDM (skips Save Image As &amp; blob).</div>
+      </div>
+      <label class="switch" title="Auto-capture browser downloads">
+        <input id="autoCaptureToggle" type="checkbox" />
+        <span class="track"><span class="thumb"></span></span>
+      </label>
+    </div>
+
+    <div id="status"></div>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

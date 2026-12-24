@@ -1,0 +1,527 @@
+"""Inspection & Options Modal with true-aspect-ratio thumbnails and rich video/audio presets."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Any, Optional
+
+from PIL import Image as PILImage
+from textual import events
+from textual.app import ComposeResult
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen
+from textual.widgets import Button, Checkbox, Input, Select, Static
+
+from app.core.env import (
+    DEFAULT_DOWNLOAD_DIR,
+    format_bytes,
+    format_duration,
+    validate_destination_dir,
+)
+from app.core.router import InspectionResult, TorrentFileEntry
+from app.ui.widgets import WindowsInput
+
+# Load textual-image defensively with graceful ASCII fallback
+_IMAGE_WIDGET_CLS = None
+_GET_CELL_SIZE = None
+try:
+    from textual_image._terminal import get_cell_size as _GET_CELL_SIZE  # type: ignore
+    from textual_image.widget import Image as _TextualAutoImage  # type: ignore
+
+    _IMAGE_WIDGET_CLS = _TextualAutoImage
+except Exception:
+    try:
+        from textual_image.widget import HalfcellImage as _TextualHalfcellImage  # type: ignore
+
+        _IMAGE_WIDGET_CLS = _TextualHalfcellImage
+    except Exception:
+        _IMAGE_WIDGET_CLS = None
+
+# Video & Audio preset catalog (label, format_id)
+VIDEO_PRESETS_ROW1 = (
+    ("BEST MAX", "BEST"),
+    ("4K 60FPS", "4K_60"),
+    ("4K", "4K"),
+    ("1440P 60", "1440P_60"),
+)
+VIDEO_PRESETS_ROW2 = (
+    ("1080P 60", "1080P_60"),
+    ("1080P", "1080P"),
+    ("720P", "720P"),
+    ("480P", "480P"),
+)
+AUDIO_PRESETS = (
+    ("MP3 320", "MP3_320"),
+    ("MP3 192", "MP3_192"),
+    ("M4A AAC", "M4A"),
+    ("FLAC", "FLAC"),
+    ("OPUS", "OPUS"),
+    ("WAV", "WAV"),
+)
+ALL_PRESET_IDS = tuple(fid for _, fid in (*VIDEO_PRESETS_ROW1, *VIDEO_PRESETS_ROW2, *AUDIO_PRESETS))
+CONTAINERS = ("mp4", "mkv", "webm")
+
+
+def compute_aspect_fit_cells(image_path: str, max_cols: int = 38, max_rows: int = 14) -> tuple[int, int]:
+    """Compute exact (cols, rows) preserving natural aspect ratio using real terminal cell geometry.
+
+    Prevents squeezing/stretching on 16:9 videos, 4:3 videos, 1:1 album art, and 9:16 Shorts.
+    """
+    with PILImage.open(image_path) as im:
+        px_w, px_h = im.size
+    if px_w <= 0 or px_h <= 0:
+        return (max_cols, min(max_rows, 10))
+
+    cell_w, cell_h = 10, 20
+    if _GET_CELL_SIZE is not None:
+        try:
+            cs = _GET_CELL_SIZE()
+            if getattr(cs, "width", 0) and getattr(cs, "height", 0):
+                cell_w = int(cs.width)
+                cell_h = int(cs.height)
+        except Exception:
+            pass
+
+    natural_cols = px_w / float(cell_w)
+    natural_rows = px_h / float(cell_h)
+    scale = min(max_cols / natural_cols, max_rows / natural_rows)
+    fit_cols = max(4, min(max_cols, int(round(natural_cols * scale))))
+    fit_rows = max(2, min(max_rows, int(round(natural_rows * scale))))
+    return (fit_cols, fit_rows)
+
+
+def _ascii_badge_for_kind(kind: str) -> str:
+    if kind == "torrent":
+        return (
+            "┌────────────────────────┐\n"
+            "│    ◢◣  TORRENT  ◥◤     │\n"
+            "│    PEER-TO-PEER DHT    │\n"
+            "│    PIECE HASH CHECK    │\n"
+            "└────────────────────────┘"
+        )
+    if kind == "direct":
+        return (
+            "┌────────────────────────┐\n"
+            "│    ██  DIRECT   ██     │\n"
+            "│    16X MULTI-STREAM    │\n"
+            "│    ARIA2 ACCELERATED   │\n"
+            "└────────────────────────┘"
+        )
+    return (
+        "┌────────────────────────┐\n"
+        "│    ▶   MEDIA    ▶      │\n"
+        "│    YT-DLP + FFMPEG     │\n"
+        "│    FFPROBE VERIFIED    │\n"
+        "└────────────────────────┘"
+    )
+
+
+class LoadingModal(ModalScreen[None]):
+    """Minimal gallery modal shown while inspecting links off the UI thread."""
+
+    def __init__(self, source: str) -> None:
+        super().__init__()
+        self.source = source
+
+    def compose(self) -> ComposeResult:
+        short = self.source if len(self.source) <= 60 else self.source[:57] + "..."
+        with Vertical(id="loading-dialog"):
+            yield Static("INSPECTING SOURCE...", id="loading-title")
+            yield Static(short, id="loading-body", markup=False)
+
+
+class ConfirmModal(ModalScreen[bool]):
+    """Clean confirmation dialog preventing accidental destructive clicks."""
+
+    BINDINGS = [("escape", "cancel", "Cancel")]
+
+    def __init__(self, title: str, message: str, confirm_label: str = "CONFIRM") -> None:
+        super().__init__()
+        self._title = title
+        self._message = message
+        self._confirm_label = confirm_label
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="confirm-dialog"):
+            yield Static(self._title, id="confirm-title", markup=False)
+            yield Static(self._message, id="confirm-body", markup=False)
+            with Horizontal(id="confirm-actions"):
+                yield Button("CANCEL", id="confirm-no", classes="btn-outline")
+                yield Button(self._confirm_label, id="confirm-yes", classes="btn-solid btn-wide")
+
+    def action_cancel(self) -> None:
+        self.dismiss(False)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "confirm-yes")
+
+
+class InspectModal(ModalScreen[Optional[dict[str, Any]]]):
+    """Pre-download modal with un-squeezed thumbnail, 4K/60fps/HDR/Audio presets & safety checks."""
+
+    BINDINGS = [("escape", "cancel", "Cancel")]
+
+    def __init__(
+        self,
+        info: InspectionResult,
+        default_dir: Optional[str] = None,
+        aria_engine: Any = None,
+    ) -> None:
+        super().__init__()
+        self.info = info
+        self.default_dir = default_dir or str(DEFAULT_DOWNLOAD_DIR)
+        self.aria_engine = aria_engine
+        self._selected_preset = "BEST"
+        self._selected_container = "mp4"
+        self._selected_connections = 16
+        self._exact_format_id: Optional[str] = None
+        self._show_exact_formats = False
+        self._meta_task: Optional[asyncio.Task[None]] = None
+        self._torrent_entries: list[TorrentFileEntry] = list(info.torrent_files)
+
+    def _capabilities_summary(self) -> str:
+        info = self.info
+        if info.kind != "media":
+            return ""
+        tags: list[str] = []
+        if info.max_height:
+            label = f"{info.max_height}p"
+            if info.max_height >= 2160:
+                label = f"4K ({info.max_height}p)"
+            elif info.max_height >= 1440:
+                label = f"2K ({info.max_height}p)"
+            tags.append(f"MAX {label}")
+        if info.max_fps >= 50:
+            tags.append(f"{int(round(info.max_fps))}FPS")
+        if info.has_hdr:
+            tags.append("HDR")
+        if info.has_subtitles:
+            tags.append("SUBS")
+        return " · ".join(tags) if tags else "MEDIA STREAM READY"
+
+    def compose(self) -> ComposeResult:
+        info = self.info
+        engine_badge = "MEDIA" if info.kind == "media" else ("TORRENT" if info.kind == "torrent" else "DIRECT")
+        with Vertical(id="inspect-dialog"):
+            with Horizontal(id="inspect-header"):
+                yield Static(f"INSPECT  //  {engine_badge}", id="inspect-heading")
+                yield Static(info.engine.upper(), classes="engine-badge")
+
+            with Horizontal(id="inspect-body"):
+                # Left column: true aspect-ratio-locked thumbnail
+                with Vertical(id="inspect-left"):
+                    with Vertical(id="thumb-frame"):
+                        thumb_mounted = False
+                        if info.thumbnail_path and Path(info.thumbnail_path).is_file() and _IMAGE_WIDGET_CLS is not None:
+                            try:
+                                fit_w, fit_h = compute_aspect_fit_cells(info.thumbnail_path, max_cols=36, max_rows=14)
+                                img_widget = _IMAGE_WIDGET_CLS(info.thumbnail_path, id="thumb-image")
+                                img_widget.styles.width = fit_w
+                                img_widget.styles.height = fit_h
+                                yield img_widget
+                                thumb_mounted = True
+                            except Exception:
+                                thumb_mounted = False
+                        if not thumb_mounted:
+                            yield Static(_ascii_badge_for_kind(info.kind), id="thumb-ascii")
+
+                    left_lines: list[str] = []
+                    if info.duration:
+                        left_lines.append(f"DURATION   {format_duration(info.duration)}")
+                    if info.total_bytes > 0:
+                        left_lines.append(f"EST SIZE   {format_bytes(info.total_bytes)}")
+                    if info.kind == "direct":
+                        left_lines.append(f"RESUME     {'YES' if info.accept_ranges else 'CHECK ON START'}")
+                    if info.kind == "media" and info.formats:
+                        left_lines.append(f"STREAMS    {len(info.formats)} detected")
+                    yield Static("\n".join(left_lines) or "READY", id="inspect-left-meta")
+
+                    if info.kind == "media":
+                        yield Static(self._capabilities_summary(), id="inspect-caps")
+
+                # Right column: rich controls
+                with VerticalScroll(id="inspect-right"):
+                    yield Static(info.title, id="inspect-title", markup=False)
+                    meta_parts = [p for p in (info.uploader, info.content_type or None) if p]
+                    if info.kind == "torrent":
+                        meta_parts.append(f"SEEDS {info.seeders} · PEERS {info.leechers}")
+                    yield Static("   ·   ".join(meta_parts) or info.source[:80], id="inspect-meta", markup=False)
+
+                    warn = Static(info.warning or "", id="inspect-warning", markup=False)
+                    if info.warning:
+                        warn.add_class("visible")
+                    yield warn
+
+                    if info.kind == "media":
+                        yield Static("VIDEO QUALITY & FPS", classes="section-label tight")
+                        with Horizontal(classes="preset-row"):
+                            for label, fid in VIDEO_PRESETS_ROW1:
+                                cls = "preset-pill selected" if fid == self._selected_preset else "preset-pill btn-outline"
+                                yield Button(label, id=f"preset-{fid}", classes=cls)
+                        with Horizontal(classes="preset-row"):
+                            for label, fid in VIDEO_PRESETS_ROW2:
+                                yield Button(label, id=f"preset-{fid}", classes="preset-pill btn-outline")
+
+                        yield Static("AUDIO ONLY", classes="section-label tight")
+                        with Horizontal(classes="preset-row"):
+                            for label, fid in AUDIO_PRESETS[:4]:
+                                yield Button(label, id=f"preset-{fid}", classes="preset-pill btn-outline")
+                        with Horizontal(classes="preset-row"):
+                            for label, fid in AUDIO_PRESETS[4:]:
+                                yield Button(label, id=f"preset-{fid}", classes="preset-pill btn-outline")
+
+                        yield Static("CONTAINER & STREAMS", classes="section-label tight")
+                        with Horizontal(classes="preset-row"):
+                            for ext in CONTAINERS:
+                                cls = "preset-pill selected" if ext == self._selected_container else "preset-pill btn-outline"
+                                yield Button(ext.upper(), id=f"ctr-{ext}", classes=cls)
+                            if info.formats:
+                                yield Button("ALL FORMATS", id="btn-toggle-formats", classes="preset-pill btn-outline")
+
+                        with Horizontal(classes="toggle-row"):
+                            yield Checkbox("SUBS", value=False, id="chk-subs")
+                            yield Checkbox("THUMBNAIL", value=False, id="chk-thumb")
+                            yield Checkbox("CHAPTERS & META", value=True, id="chk-meta")
+
+                        if info.formats:
+                            options = [("Use preset button above", "__PRESET__")] + [
+                                (
+                                    f"{f.label}  ({format_bytes(f.filesize) if f.filesize else '—'})",
+                                    f.format_id,
+                                )
+                                for f in info.formats
+                            ]
+                            sel = Select(options, value="__PRESET__", id="format-select", allow_blank=False)
+                            sel.display = False
+                            yield sel
+
+                    elif info.kind == "torrent":
+                        yield Static("TORRENT FILES", classes="section-label")
+                        yield Static(
+                            "Fetching peer metadata..." if info.metadata_pending else f"{len(self._torrent_entries)} file(s) ready:",
+                            id="torrent-meta-status",
+                        )
+                        with Horizontal(classes="preset-row"):
+                            yield Button("SELECT ALL", id="btn-tor-all", classes="btn-outline")
+                            yield Button("SELECT NONE", id="btn-tor-none", classes="btn-outline")
+                        with VerticalScroll(id="torrent-files-box"):
+                            for entry in self._torrent_entries:
+                                label = f"{entry.path}  ({format_bytes(entry.size)})"
+                                yield Checkbox(label, value=entry.selected, id=f"tor-file-{entry.index}")
+
+                    else:
+                        yield Static("MULTI-CONNECTION ACCELERATION", classes="section-label")
+                        resume_badge = (
+                            "● SERVER SUPPORTS RESUME (Accept-Ranges: bytes)"
+                            if info.accept_ranges
+                            else "● RANGE HEADER NOT REPORTED (aria2c will verify)"
+                        )
+                        yield Static(resume_badge, classes="status-active" if info.accept_ranges else "status-paused")
+                        with Horizontal(classes="preset-row"):
+                            for c in (1, 4, 8, 16):
+                                cls = "preset-pill selected" if c == 16 else "preset-pill btn-outline"
+                                yield Button(f"{c}X", id=f"conn-{c}", classes=cls)
+
+                    yield Static("DESTINATION FOLDER", classes="section-label tight")
+                    with Horizontal(id="dest-row"):
+                        yield WindowsInput(value=self.default_dir, placeholder=str(DEFAULT_DOWNLOAD_DIR), id="dest-input")
+                        yield Button("DEFAULT", id="btn-dest-default", classes="btn-outline")
+                    yield Static("", id="dest-error", markup=False)
+
+            with Horizontal(id="inspect-footer"):
+                if info.kind == "media":
+                    yield Button("TRY DIRECT", id="btn-try-direct", classes="btn-outline")
+                yield Button("CANCEL", id="btn-cancel", classes="btn-outline")
+                yield Button("START DOWNLOAD", id="btn-start", classes="btn-solid btn-wide")
+
+    def on_mount(self) -> None:
+        if self.info.kind == "torrent" and self.info.is_magnet and self.info.metadata_pending and self.aria_engine:
+            self._meta_task = asyncio.create_task(self._load_magnet_metadata())
+        self.query_one("#btn-start", Button).focus()
+
+    def on_unmount(self) -> None:
+        if self._meta_task and not self._meta_task.done():
+            self._meta_task.cancel()
+
+    async def _load_magnet_metadata(self) -> None:
+        status_lbl = self.query_one("#torrent-meta-status", Static)
+        try:
+            parsed = await self.aria_engine.fetch_magnet_metadata(self.info.source, timeout_sec=35.0)
+            self.info.title = parsed.get("name") or self.info.title
+            self.info.total_bytes = int(parsed.get("total_bytes") or 0)
+            self.info.seeders = int(parsed.get("seeders") or 0)
+            self.info.leechers = int(parsed.get("leechers") or 0)
+            self._torrent_entries = [
+                TorrentFileEntry(index=f["index"], path=f["path"], size=f["size"], selected=True)
+                for f in parsed.get("files", [])
+            ]
+            self.info.metadata_pending = False
+
+            self.query_one("#inspect-title", Static).update(self.info.title)
+            self.query_one("#inspect-meta", Static).update(
+                f"BitTorrent / DHT   ·   SEEDS {self.info.seeders} · PEERS {self.info.leechers}"
+            )
+            self.query_one("#inspect-left-meta", Static).update(f"EST SIZE   {format_bytes(self.info.total_bytes)}")
+            status_lbl.update(f"{len(self._torrent_entries)} file(s) ready — uncheck any you want to skip:")
+
+            box = self.query_one("#torrent-files-box", VerticalScroll)
+            await box.remove_children()
+            for entry in self._torrent_entries:
+                label = f"{entry.path}  ({format_bytes(entry.size)})"
+                await box.mount(Checkbox(label, value=True, id=f"tor-file-{entry.index}"))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            status_lbl.update(f"Metadata unavailable ({exc}). You can still start downloading directly.")
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    def on_mouse_down(self, event: events.MouseDown) -> None:
+        """Unfocus the destination text box ONLY when clicking genuinely outside it."""
+        try:
+            target = self.get_widget_at(event.screen_x, event.screen_y)[0]
+        except Exception:
+            target = None
+        focused = self.focused
+        if isinstance(focused, Input) and target is not focused:
+            if target is None or not isinstance(target, (Input, Button, Checkbox, Select)):
+                self.set_focus(None)
+
+    def _select_preset(self, preset: str) -> None:
+        self._selected_preset = preset
+        self._exact_format_id = None
+        for fid in ALL_PRESET_IDS:
+            try:
+                btn = self.query_one(f"#preset-{fid}", Button)
+                if fid == preset:
+                    btn.add_class("selected")
+                    btn.remove_class("btn-outline")
+                else:
+                    btn.remove_class("selected")
+                    btn.add_class("btn-outline")
+            except Exception:
+                pass
+        try:
+            sel = self.query_one("#format-select", Select)
+            sel.value = "__PRESET__"
+        except Exception:
+            pass
+
+    def _select_container(self, ext: str) -> None:
+        self._selected_container = ext
+        for c in CONTAINERS:
+            try:
+                btn = self.query_one(f"#ctr-{c}", Button)
+                if c == ext:
+                    btn.add_class("selected")
+                    btn.remove_class("btn-outline")
+                else:
+                    btn.remove_class("selected")
+                    btn.add_class("btn-outline")
+            except Exception:
+                pass
+
+    def _select_conns(self, count: int) -> None:
+        self._selected_connections = count
+        for c in (1, 4, 8, 16):
+            btn = self.query_one(f"#conn-{c}", Button)
+            if c == count:
+                btn.add_class("selected")
+                btn.remove_class("btn-outline")
+            else:
+                btn.remove_class("selected")
+                btn.add_class("btn-outline")
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select.id == "format-select":
+            val = str(event.value)
+            self._exact_format_id = None if val == "__PRESET__" else val
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        bid = event.button.id or ""
+        if bid == "btn-cancel":
+            self.dismiss(None)
+            return
+        if bid == "btn-dest-default":
+            self.query_one("#dest-input", WindowsInput).value = str(DEFAULT_DOWNLOAD_DIR)
+            self.query_one("#dest-error", Static).update("")
+            return
+        if bid == "btn-try-direct":
+            self.dismiss({"action": "retry_direct"})
+            return
+        if bid.startswith("preset-"):
+            self._select_preset(bid.split("preset-", 1)[1])
+            return
+        if bid.startswith("ctr-"):
+            self._select_container(bid.split("ctr-", 1)[1])
+            return
+        if bid.startswith("conn-"):
+            self._select_conns(int(bid.split("conn-", 1)[1]))
+            return
+        if bid == "btn-toggle-formats":
+            self._show_exact_formats = not self._show_exact_formats
+            try:
+                self.query_one("#format-select", Select).display = self._show_exact_formats
+            except Exception:
+                pass
+            return
+        if bid == "btn-tor-all":
+            for cb in self.query("#torrent-files-box Checkbox"):
+                if isinstance(cb, Checkbox):
+                    cb.value = True
+            return
+        if bid == "btn-tor-none":
+            for cb in self.query("#torrent-files-box Checkbox"):
+                if isinstance(cb, Checkbox):
+                    cb.value = False
+            return
+        if bid == "btn-start":
+            self._submit()
+
+    def _submit(self) -> None:
+        raw_dest = self.query_one("#dest-input", WindowsInput).value.strip()
+        err_box = self.query_one("#dest-error", Static)
+        try:
+            dest_dir = validate_destination_dir(raw_dest)
+        except ValueError as exc:
+            err_box.update(str(exc))
+            return
+
+        options: dict[str, Any] = {}
+        format_id: Optional[str] = None
+        if self.info.kind == "media":
+            format_id = self._exact_format_id or self._selected_preset
+            options["container"] = self._selected_container
+            options["embed_subs"] = bool(self.query_one("#chk-subs", Checkbox).value)
+            options["embed_thumb"] = bool(self.query_one("#chk-thumb", Checkbox).value)
+            options["embed_metadata"] = bool(self.query_one("#chk-meta", Checkbox).value)
+        elif self.info.kind == "torrent":
+            selected: list[int] = []
+            for entry in self._torrent_entries:
+                try:
+                    cb = self.query_one(f"#tor-file-{entry.index}", Checkbox)
+                    if cb.value:
+                        selected.append(entry.index)
+                except Exception:
+                    selected.append(entry.index)
+            if self._torrent_entries and not selected:
+                err_box.update("Select at least one file from the torrent to download.")
+                return
+            if selected:
+                options["selected_files"] = selected
+        else:
+            options["connections"] = self._selected_connections
+            if self.info.suggested_filename:
+                options["suggested_filename"] = self.info.suggested_filename
+
+        self.dismiss(
+            {
+                "action": "start",
+                "dest_dir": str(dest_dir),
+                "format_id": format_id,
+                "options": options,
+                "info": self.info,
+            }
+        )

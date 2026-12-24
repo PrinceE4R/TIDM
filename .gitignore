@@ -1,0 +1,22 @@
+# Portable runtime environment & downloaded binaries (rebuilt via setup.py / setup.ps1)
+.venv/
+bin/
+
+# Local user state, database, cached thumbnails, logs, IPC tokens & native-host manifest
+data/
+
+# Local design reference screenshots & scratch notes
+guide/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# OS / temp junk
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+desktop.ini
