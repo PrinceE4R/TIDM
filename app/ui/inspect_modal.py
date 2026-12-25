@@ -209,13 +209,13 @@ class InspectModal(ModalScreen[Optional[dict[str, Any]]]):
                 yield Static(info.engine.upper(), classes="engine-badge")
 
             with Horizontal(id="inspect-body"):
-                # Left column: true aspect-ratio-locked thumbnail
-                with Vertical(id="inspect-left"):
+                # Left column: scrollable so metadata/caps are NEVER cut off in short windows
+                with VerticalScroll(id="inspect-left"):
                     with Vertical(id="thumb-frame"):
                         thumb_mounted = False
                         if info.thumbnail_path and Path(info.thumbnail_path).is_file() and _IMAGE_WIDGET_CLS is not None:
                             try:
-                                fit_w, fit_h = compute_aspect_fit_cells(info.thumbnail_path, max_cols=36, max_rows=14)
+                                fit_w, fit_h = compute_aspect_fit_cells(info.thumbnail_path, max_cols=34, max_rows=10)
                                 img_widget = _IMAGE_WIDGET_CLS(info.thumbnail_path, id="thumb-image")
                                 img_widget.styles.width = fit_w
                                 img_widget.styles.height = fit_h
@@ -226,27 +226,19 @@ class InspectModal(ModalScreen[Optional[dict[str, Any]]]):
                         if not thumb_mounted:
                             yield Static(_ascii_badge_for_kind(info.kind), id="thumb-ascii")
 
-                    left_lines: list[str] = []
-                    if info.duration:
-                        left_lines.append(f"DURATION   {format_duration(info.duration)}")
-                    if info.total_bytes > 0:
-                        left_lines.append(f"EST SIZE   {format_bytes(info.total_bytes)}")
-                    if info.kind == "direct":
-                        left_lines.append(f"RESUME     {'YES' if info.accept_ranges else 'CHECK ON START'}")
-                    if info.kind == "media" and info.formats:
-                        left_lines.append(f"STREAMS    {len(info.formats)} detected")
-                    yield Static("\n".join(left_lines) or "READY", id="inspect-left-meta")
+                    yield Static("", id="inspect-left-meta")
 
                     if info.kind == "media":
                         yield Static(self._capabilities_summary(), id="inspect-caps")
 
-                # Right column: rich controls
+                # Right column: rich controls + always-visible selected output readout
                 with VerticalScroll(id="inspect-right"):
                     yield Static(info.title, id="inspect-title", markup=False)
                     meta_parts = [p for p in (info.uploader, info.content_type or None) if p]
                     if info.kind == "torrent":
                         meta_parts.append(f"SEEDS {info.seeders} · PEERS {info.leechers}")
                     yield Static("   ·   ".join(meta_parts) or info.source[:80], id="inspect-meta", markup=False)
+                    yield Static("", id="selected-summary", markup=False)
 
                     warn = Static(info.warning or "", id="inspect-warning", markup=False)
                     if info.warning:
@@ -335,10 +327,148 @@ class InspectModal(ModalScreen[Optional[dict[str, Any]]]):
                 yield Button("CANCEL", id="btn-cancel", classes="btn-outline")
                 yield Button("START DOWNLOAD", id="btn-start", classes="btn-solid btn-wide")
 
+    def _fit_thumbnail_for_window(self) -> None:
+        """Keep thumbnail aspect-ratio locked AND shrink smoothly in shorter windowed terminals."""
+        try:
+            term_h = self.app.size.height or 36
+            frame_h = max(5, min(12, term_h - 21))
+            frame = self.query_one("#thumb-frame", Vertical)
+            frame.styles.height = frame_h
+            if self.info.thumbnail_path and Path(self.info.thumbnail_path).is_file():
+                imgs = self.query("#thumb-image")
+                if imgs:
+                    fit_w, fit_h = compute_aspect_fit_cells(
+                        self.info.thumbnail_path,
+                        max_cols=34,
+                        max_rows=frame_h,
+                    )
+                    img_w = imgs.first()
+                    img_w.styles.width = fit_w
+                    img_w.styles.height = fit_h
+        except Exception:
+            pass
+
+    def _estimate_selection(self) -> tuple[int, bool, str]:
+        """Return (est_bytes, is_approx, output_desc) matching the currently selected option."""
+        info = self.info
+        if info.kind == "direct":
+            return (int(info.total_bytes or 0), False, f"Direct {self._selected_connections}x · {info.content_type or 'file'}")
+
+        if info.kind == "torrent":
+            if not self._torrent_entries:
+                return (int(info.total_bytes or 0), bool(info.metadata_pending), "All torrent files")
+            sel_count = 0
+            sel_bytes = 0
+            for entry in self._torrent_entries:
+                try:
+                    cb = self.query_one(f"#tor-file-{entry.index}", Checkbox)
+                    checked = bool(cb.value)
+                except Exception:
+                    checked = entry.selected
+                if checked:
+                    sel_count += 1
+                    sel_bytes += int(entry.size or 0)
+            return (sel_bytes, False, f"{sel_count}/{len(self._torrent_entries)} file(s) selected")
+
+        # Media: exact format picked from ALL FORMATS dropdown
+        if self._exact_format_id:
+            fmt = next((f for f in info.formats if f.format_id == self._exact_format_id), None)
+            if fmt is not None:
+                is_vid_only = fmt.vcodec != "none" and fmt.acodec == "none"
+                if is_vid_only:
+                    best_a = max(
+                        (f for f in info.formats if f.vcodec == "none" and f.acodec != "none"),
+                        key=lambda f: f.filesize,
+                        default=None,
+                    )
+                    est = fmt.filesize + (best_a.filesize if best_a else 0)
+                    return (est, est > 0, f"{fmt.resolution} · {fmt.ext.upper()} + Audio → {self._selected_container.upper()}")
+                return (fmt.filesize, False, f"{fmt.resolution} · {fmt.ext.upper()}")
+
+        preset = self._selected_preset
+        dur = float(info.duration or 0.0)
+        audio_bps = {
+            "MP3_320": (320_000, "MP3 320kbps"),
+            "MP3_192": (192_000, "MP3 192kbps"),
+            "M4A": (160_000, "M4A AAC"),
+            "FLAC": (900_000, "FLAC Lossless"),
+            "OPUS": (128_000, "OPUS Audio"),
+            "WAV": (1_411_200, "WAV PCM"),
+        }
+        if preset in audio_bps:
+            bps, label = audio_bps[preset]
+            est = 0
+            if preset in ("M4A", "OPUS"):
+                want_ext = "m4a" if preset == "M4A" else "webm"
+                cand = [f for f in info.formats if f.vcodec == "none" and f.acodec != "none" and f.filesize > 0]
+                matched = [f for f in cand if f.ext.lower() == want_ext] or cand
+                if matched:
+                    est = max(matched, key=lambda f: f.filesize).filesize
+            if not est and dur > 0:
+                est = int((dur * bps) / 8.0)
+            return (est, est > 0, f"{label} · Audio Only")
+
+        # Video presets (match ytdlp_worker height caps + fps preference)
+        caps: dict[str, tuple[int, bool]] = {
+            "BEST": (99999, False),
+            "4K_60": (2160, True),
+            "4K": (2160, False),
+            "1440P_60": (1440, True),
+            "1080P_60": (1080, True),
+            "1080P": (1080, False),
+            "720P": (720, False),
+            "480P": (480, False),
+        }
+        max_h, want_60 = caps.get(preset, (99999, False))
+        v_streams = [f for f in info.formats if f.vcodec != "none" and (f.height == 0 or f.height <= max_h)]
+        a_streams = [f for f in info.formats if f.vcodec == "none" and f.acodec != "none"]
+        if v_streams:
+            def _v_rank(f) -> tuple[int, int, float, int]:
+                fps_ok = 1 if (not want_60 or f.fps >= 50) else 0
+                return (f.height, fps_ok, f.fps, f.filesize)
+
+            best_v = max(v_streams, key=_v_rank)
+            best_a = max(a_streams, key=lambda f: f.filesize, default=None) if best_v.acodec == "none" else None
+            v_sz = best_v.filesize
+            a_sz = best_a.filesize if best_a else 0
+            est = v_sz + a_sz
+            res_part = best_v.resolution or f"{best_v.height}p"
+            return (est, bool(est > 0 and best_a is not None), f"{res_part} → {self._selected_container.upper()}")
+        return (int(info.total_bytes or 0), True, f"{preset} → {self._selected_container.upper()}")
+
+    def _refresh_selection_summary(self) -> None:
+        info = self.info
+        est_bytes, approx, out_desc = self._estimate_selection()
+        size_str = f"~{format_bytes(est_bytes)}" if (est_bytes > 0 and approx) else (format_bytes(est_bytes) if est_bytes > 0 else "Unknown")
+
+        left_lines: list[str] = []
+        if info.duration:
+            left_lines.append(f"DURATION   {format_duration(info.duration)}")
+        left_lines.append(f"EST SIZE   {size_str}")
+        left_lines.append(f"OUTPUT     {out_desc}")
+        if info.kind == "direct":
+            left_lines.append(f"RESUME     {'YES' if info.accept_ranges else 'CHECK ON START'}")
+        if info.kind == "media" and info.formats:
+            left_lines.append(f"STREAMS    {len(info.formats)} detected")
+
+        try:
+            self.query_one("#inspect-left-meta", Static).update("\n".join(left_lines))
+        except Exception:
+            pass
+        try:
+            self.query_one("#selected-summary", Static).update(f"SELECTED   {out_desc}   ·   EST SIZE {size_str}")
+        except Exception:
+            pass
+
     def on_mount(self) -> None:
+        self._fit_thumbnail_for_window()
+        self._refresh_selection_summary()
         if self.info.kind == "torrent" and self.info.is_magnet and self.info.metadata_pending and self.aria_engine:
             self._meta_task = asyncio.create_task(self._load_magnet_metadata())
         self.query_one("#btn-start", Button).focus()
+
+    def on_resize(self) -> None:
+        self._fit_thumbnail_for_window()
 
     def on_unmount(self) -> None:
         if self._meta_task and not self._meta_task.done():
@@ -370,6 +500,7 @@ class InspectModal(ModalScreen[Optional[dict[str, Any]]]):
             for entry in self._torrent_entries:
                 label = f"{entry.path}  ({format_bytes(entry.size)})"
                 await box.mount(Checkbox(label, value=True, id=f"tor-file-{entry.index}"))
+            self._refresh_selection_summary()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -408,6 +539,7 @@ class InspectModal(ModalScreen[Optional[dict[str, Any]]]):
             sel.value = "__PRESET__"
         except Exception:
             pass
+        self._refresh_selection_summary()
 
     def _select_container(self, ext: str) -> None:
         self._selected_container = ext
@@ -422,6 +554,7 @@ class InspectModal(ModalScreen[Optional[dict[str, Any]]]):
                     btn.add_class("btn-outline")
             except Exception:
                 pass
+        self._refresh_selection_summary()
 
     def _select_conns(self, count: int) -> None:
         self._selected_connections = count
@@ -433,11 +566,17 @@ class InspectModal(ModalScreen[Optional[dict[str, Any]]]):
             else:
                 btn.remove_class("selected")
                 btn.add_class("btn-outline")
+        self._refresh_selection_summary()
 
     def on_select_changed(self, event: Select.Changed) -> None:
         if event.select.id == "format-select":
             val = str(event.value)
             self._exact_format_id = None if val == "__PRESET__" else val
+            self._refresh_selection_summary()
+
+    def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
+        if (event.checkbox.id or "").startswith("tor-file-"):
+            self._refresh_selection_summary()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         bid = event.button.id or ""
@@ -471,11 +610,13 @@ class InspectModal(ModalScreen[Optional[dict[str, Any]]]):
             for cb in self.query("#torrent-files-box Checkbox"):
                 if isinstance(cb, Checkbox):
                     cb.value = True
+            self._refresh_selection_summary()
             return
         if bid == "btn-tor-none":
             for cb in self.query("#torrent-files-box Checkbox"):
                 if isinstance(cb, Checkbox):
                     cb.value = False
+            self._refresh_selection_summary()
             return
         if bid == "btn-start":
             self._submit()

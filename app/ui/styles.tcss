@@ -648,7 +648,7 @@ Button.btn-check {
 }
 
 Button.btn-seed {
-    min-width: 19;
+    min-width: 14;
     margin: 0;
 }
 
@@ -719,18 +719,19 @@ InspectModal, ConfirmModal, LoadingModal, ThemeModal {
 }
 
 #inspect-left {
-    width: 40;
-    min-width: 34;
+    width: 38;
+    min-width: 32;
     height: 100%;
     border-right: solid $hairline;
     padding-right: 2;
     margin-right: 2;
+    overflow-y: auto;
     align: center top;
 }
 
 #thumb-frame {
-    width: 38;
-    height: 14;
+    width: 36;
+    height: 10;
     background: $surface;
     align: center middle;
     content-align: center middle;
@@ -772,6 +773,18 @@ InspectModal, ConfirmModal, LoadingModal, ThemeModal {
 
 #inspect-meta {
     color: $muted-ink;
+    margin-bottom: 0;
+}
+
+#selected-summary {
+    width: 100%;
+    height: auto;
+    color: $foreground;
+    background: $surface;
+    border-left: thick $foreground;
+    text-style: bold;
+    padding: 0 1;
+    margin-top: 1;
     margin-bottom: 1;
 }
 

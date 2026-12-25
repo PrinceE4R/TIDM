@@ -446,30 +446,88 @@ class AriaEngine:
         await self._notify(job_id)
 
     async def set_allow_seeding(self, job_id: str, allow: bool) -> str:
-        """Persist per-torrent allow_seeding toggle and apply immediately to aria2c."""
+        """Start or stop seeding on a completed torrent (never re-downloads missing files)."""
         job = await self.db.get_job(job_id)
         if not job:
             return "Job not found."
-        opts = dict(job.options or {})
-        opts["allow_seeding"] = bool(allow)
-        await self.db.update_job(job_id, options=opts)
+        if not self._is_torrent_source(job.url):
+            return "Seeding is only available for torrents."
 
-        if self._api and job.gid and self._is_torrent_source(job.url):
-            try:
-                await asyncio.to_thread(self._api.client.change_option, job.gid, self._seed_options(bool(allow)))
-            except Exception as exc:
-                logger.debug("change_option(seed) failed for %s: %s", job.gid, exc)
-
-        if not allow and job.status == STATUS_SEEDING:
+        if not allow:
             await self.stop_seeding(job_id)
             return f"Seeding stopped: {job.title}"
 
+        # Only seed once the download is totally complete and the file/folder still exists on disk
+        if job.status not in (STATUS_DONE, STATUS_SEEDING):
+            return "Seeding is available once the download is complete."
+        if not job.final_path or not Path(job.final_path).exists():
+            return f"Cannot seed — downloaded file is missing or moved: {job.title}"
+
+        if not self.is_healthy:
+            ok = await self.start()
+            if not ok or not self._api:
+                return "aria2c daemon is unavailable."
+
+        opts = dict(job.options or {})
+        opts["allow_seeding"] = True
+        await self.db.update_job(job_id, options=opts)
+
+        # If aria2 still tracks this GID, switch seed options live
+        if job.gid:
+            try:
+                await asyncio.to_thread(self._api.client.change_option, job.gid, self._seed_options(True))
+                await asyncio.to_thread(self._api.client.unpause, job.gid)
+                self.telemetry[job_id] = JobTelemetry(phase="SEEDING", is_seeding=True)
+                await self.db.update_job(job_id, status=STATUS_SEEDING, speed_bps=0.0, eta_seconds=0.0, error_msg=None)
+                await self._save_session()
+                await self._notify(job_id)
+                return f"Seeding started: {job.title}"
+            except Exception as exc:
+                logger.debug("Re-attaching GID %s for seeding failed (%s); re-adding torrent.", job.gid, exc)
+
+        # Re-add completed torrent cleanly with auto-file-renaming=false so aria2 checks existing files and seeds
+        dest_dir = validate_destination_dir(job.dest_dir)
+        seed_opts: dict[str, Any] = {
+            "dir": str(dest_dir),
+            "continue": "true",
+            "check-integrity": "true",
+            "bt-seed-unverified": "false",
+            "auto-file-renaming": "false",
+            "allow-overwrite": "false",
+            "file-allocation": "none",
+            **self._seed_options(True),
+        }
+        selected_indices = job.options.get("selected_files")
+        if selected_indices:
+            seed_opts["select-file"] = ",".join(str(int(i)) for i in sorted(set(selected_indices)) if int(i) > 0)
+
+        source = job.url.strip()
+        try:
+            if source.lower().startswith("magnet:?"):
+                dl = await asyncio.to_thread(self._api.add_magnet, source, seed_opts)
+            else:
+                if not Path(source).is_file():
+                    opts["allow_seeding"] = False
+                    await self.db.update_job(job_id, options=opts)
+                    return f"Cannot seed — original .torrent file was moved or deleted: {Path(source).name}"
+                dl = await asyncio.to_thread(self._api.add_torrent, source, options=seed_opts)
+        except Exception as exc:
+            opts["allow_seeding"] = False
+            await self.db.update_job(job_id, options=opts)
+            return f"Could not start seeding: {exc}"
+
+        self.telemetry[job_id] = JobTelemetry(phase="CHECKING PIECES", is_seeding=True)
+        await self.db.update_job(
+            job_id,
+            gid=dl.gid,
+            status=STATUS_SEEDING,
+            speed_bps=0.0,
+            eta_seconds=0.0,
+            error_msg=None,
+        )
+        await self._save_session()
         await self._notify(job_id)
-        if allow:
-            if job.status == STATUS_DONE:
-                return f"Seeding enabled for {job.title} (will seed when resumed)"
-            return f"Seeding allowed after download completes: {job.title}"
-        return f"Seeding disabled: {job.title}"
+        return f"Verifying local files to start seeding: {job.title}"
 
     async def stop_seeding(self, job_id: str) -> None:
         """Stop an actively seeding torrent without deleting completed files, marking it DONE."""
@@ -489,6 +547,8 @@ class AriaEngine:
                 await asyncio.to_thread(self._api.client.remove_download_result, job.gid)
             except Exception:
                 pass
+        opts = dict(job.options or {})
+        opts["allow_seeding"] = False
         self.telemetry.pop(job_id, None)
         self._last_telem_sig.pop(job_id, None)
         await self.db.update_job(
@@ -498,6 +558,7 @@ class AriaEngine:
             speed_bps=0.0,
             eta_seconds=0.0,
             error_msg=None,
+            options=opts,
         )
         await self._save_session()
         await self._notify(job_id)
@@ -599,6 +660,45 @@ class AriaEngine:
         except Exception:
             pass
 
+    @staticmethod
+    def _dl_raw(dl: Any, struct_key: str, attr: str, default: Any = None) -> Any:
+        """Read aria2p Download fields safely without crashing on KeyError for non-torrent jobs."""
+        st = getattr(dl, "_struct", None)
+        if isinstance(st, dict):
+            if struct_key in st:
+                return st[struct_key]
+            return default
+        try:
+            val = getattr(dl, attr)
+            return default if val is None else val
+        except (KeyError, AttributeError):
+            return default
+
+    @classmethod
+    def _dl_int(cls, dl: Any, struct_key: str, attr: str, default: int = 0) -> int:
+        val = cls._dl_raw(dl, struct_key, attr, default)
+        try:
+            return int(val or 0)
+        except (TypeError, ValueError):
+            return default
+
+    @classmethod
+    def _dl_float(cls, dl: Any, struct_key: str, attr: str, default: float = 0.0) -> float:
+        val = cls._dl_raw(dl, struct_key, attr, default)
+        try:
+            return float(val or 0.0)
+        except (TypeError, ValueError):
+            return default
+
+    @classmethod
+    def _dl_bool(cls, dl: Any, struct_key: str, attr: str, default: bool = False) -> bool:
+        val = cls._dl_raw(dl, struct_key, attr, default)
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, str):
+            return val.strip().lower() in ("true", "1", "yes")
+        return bool(val)
+
     async def _poll_loop(self) -> None:
         while not self._stopping and self.is_healthy:
             sleep_sec = 2.0
@@ -621,24 +721,27 @@ class AriaEngine:
                         dl = await asyncio.to_thread(self._api.get_download, job.gid)
                     except aria2p.ClientException:
                         continue
-                    await self._sync_job_from_dl(job, dl)
+                    try:
+                        await self._sync_job_from_dl(job, dl)
+                    except Exception as exc:
+                        logger.warning("aria2 sync error for job %s: %s", job.id, exc)
             except asyncio.CancelledError:
                 break
             except Exception as exc:
-                logger.debug("aria2 poll error: %s", exc)
+                logger.warning("aria2 poll error: %s", exc)
             # Fast polling only while downloads are active; 1s when seeding; 2s when idle
             await asyncio.sleep(sleep_sec)
 
     def _build_telemetry(self, job: DownloadJob, dl: Any, raw_status: str, downloaded: int, total: int, speed: float, dl_name: str) -> JobTelemetry:
         is_tor = self._is_torrent_source(job.url)
-        seeders = int(getattr(dl, "num_seeders", 0) or 0)
-        connections = int(getattr(dl, "connections", 0) or 0)
+        seeders = self._dl_int(dl, "numSeeders", "num_seeders", 0) if is_tor else 0
+        connections = self._dl_int(dl, "connections", "connections", 0)
         leechers = max(0, connections - seeders) if is_tor else 0
-        ul_speed = float(getattr(dl, "upload_speed", 0.0) or 0.0)
-        is_meta = bool(getattr(dl, "is_metadata", False)) or dl_name.startswith("[METADATA]")
-        is_seeding = bool(getattr(dl, "seeder", False)) and raw_status == "active" and is_tor and not is_meta
-        verified_bytes = int(getattr(dl, "verified_length", 0) or 0)
-        verify_pending = bool(getattr(dl, "verify_integrity_pending", False))
+        ul_speed = self._dl_float(dl, "uploadSpeed", "upload_speed", 0.0)
+        is_meta = (self._dl_bool(dl, "isMetadata", "is_metadata", False) if is_tor else False) or dl_name.startswith("[METADATA]")
+        is_seeding = self._dl_bool(dl, "seeder", "seeder", False) and raw_status == "active" and is_tor and not is_meta
+        verified_bytes = self._dl_int(dl, "verifiedLength", "verified_length", 0)
+        verify_pending = self._dl_bool(dl, "verifyIntegrityPending", "verify_integrity_pending", False)
 
         if raw_status == "waiting":
             phase = "QUEUED"
@@ -680,17 +783,20 @@ class AriaEngine:
         return None
 
     async def _sync_job_from_dl(self, job: DownloadJob, dl: Any) -> None:
-        raw_status = dl.status  # active | waiting | paused | error | complete | removed
-        downloaded = int(getattr(dl, "completed_length", 0) or 0)
-        total = int(getattr(dl, "total_length", 0) or job.total_bytes or 0)
-        speed = float(getattr(dl, "download_speed", 0.0) or 0.0)
+        raw_status = str(getattr(dl, "status", "") or "")  # active | waiting | paused | error | complete | removed
+        downloaded = self._dl_int(dl, "completedLength", "completed_length", 0)
+        total = self._dl_int(dl, "totalLength", "total_length", 0) or job.total_bytes or 0
+        speed = self._dl_float(dl, "downloadSpeed", "download_speed", 0.0)
         eta_val: Optional[float] = None
         if speed > 0 and total > downloaded:
             eta_val = (total - downloaded) / speed
 
         # Update title once magnet metadata resolves
         title = job.title
-        dl_name = getattr(dl, "name", "") or ""
+        try:
+            dl_name = getattr(dl, "name", "") or ""
+        except (KeyError, AttributeError):
+            dl_name = ""
         if dl_name and (title in ("Magnet Torrent", "download") or dl_name.startswith("[METADATA]") is False and title.startswith("Magnet")):
             if not dl_name.startswith("[METADATA]"):
                 title = dl_name
@@ -698,7 +804,7 @@ class AriaEngine:
         telem = self._build_telemetry(job, dl, raw_status, downloaded, total, speed, dl_name)
 
         # Follow magnet metadata -> actual torrent GID seamlessly
-        followed = getattr(dl, "followed_by_ids", None) or []
+        followed = self._dl_raw(dl, "followedBy", "followed_by_ids", None) or []
         if raw_status == "complete" and followed:
             next_gid = followed[0]
             self.telemetry[job.id] = JobTelemetry(
@@ -832,6 +938,33 @@ class AriaEngine:
                 total_bytes=total,
                 speed_bps=0.0,
                 eta_seconds=None,
+            )
+            await self._notify(job.id)
+            return
+
+        # Keep seeding status alive while aria2 verifies local pieces after user toggled Seed ON
+        if raw_status in ("active", "waiting") and job.status == STATUS_SEEDING and bool(job.options.get("allow_seeding", False)):
+            if not telem.is_seeding:
+                seed_phase = telem.phase if telem.phase in ("CHECKING PIECES", "FETCHING METADATA", "QUEUED") else "CHECKING PIECES"
+                telem = JobTelemetry(
+                    phase=seed_phase,
+                    seeders=telem.seeders,
+                    leechers=telem.leechers,
+                    connections=telem.connections,
+                    upload_speed_bps=telem.upload_speed_bps,
+                    verified_bytes=telem.verified_bytes,
+                    verify_pending=telem.verify_pending,
+                    is_seeding=True,
+                    is_metadata=telem.is_metadata,
+                )
+            self.telemetry[job.id] = telem
+            await self.db.update_job(
+                job.id,
+                title=title,
+                status=STATUS_SEEDING,
+                speed_bps=0.0,
+                eta_seconds=0.0,
+                error_msg=None,
             )
             await self._notify(job.id)
             return

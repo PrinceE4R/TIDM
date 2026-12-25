@@ -227,6 +227,8 @@ class JobCard(Vertical):
             self.add_class(cls)
 
     def _is_spinning_state(self, job: DownloadJob, telem: JobTelemetry | None) -> bool:
+        if job.status == STATUS_SEEDING and telem and telem.phase in _SPINNING_PHASES:
+            return True
         if job.status != STATUS_DOWNLOADING:
             return False
         if telem and telem.phase in _SPINNING_PHASES:
@@ -349,13 +351,13 @@ class JobCard(Vertical):
         if job.status != STATUS_VERIFYING:
             yield Button("DELETE", name="delete", classes="btn-outline")
 
-        if is_torrent_job(job):
-            allow_seed = bool(job.options.get("allow_seeding", False))
+        if is_torrent_job(job) and job.status in (STATUS_DONE, STATUS_SEEDING):
+            seeding_on = job.status == STATUS_SEEDING
             yield Static("", classes="actions-spacer")
             yield Button(
-                "● ALLOW SEEDING" if allow_seed else "○ ALLOW SEEDING",
+                "● SEED" if seeding_on else "○ SEED",
                 name="toggle_seeding",
-                classes="btn-outline btn-seed selected" if allow_seed else "btn-outline btn-seed",
+                classes="btn-outline btn-seed selected" if seeding_on else "btn-outline btn-seed",
             )
 
     @staticmethod
@@ -372,6 +374,13 @@ class JobCard(Vertical):
     def _status_badge_text(job: DownloadJob, telem: JobTelemetry | None, spinner_idx: int) -> str:
         frame = _SPINNER_FRAMES[spinner_idx % len(_SPINNER_FRAMES)]
         if job.status == STATUS_SEEDING:
+            if telem is not None and telem.phase == "CHECKING PIECES":
+                if job.total_bytes > 0 and telem.verified_bytes > 0:
+                    vpct = min(99, int((telem.verified_bytes / job.total_bytes) * 100))
+                    return f"{frame} CHECKING {vpct}%"
+                return f"{frame} CHECKING"
+            if telem is not None and telem.phase == "FETCHING METADATA":
+                return f"{frame} METADATA"
             return "● SEEDING"
         if job.status == STATUS_DOWNLOADING and telem is not None:
             phase = telem.phase
@@ -634,11 +643,11 @@ class JobCard(Vertical):
             actions_box.remove_children()
             for btn in self._build_action_buttons(job):
                 actions_box.mount(btn)
-        elif is_torrent_job(job):
-            allow_seed = bool(job.options.get("allow_seeding", False))
+        elif is_torrent_job(job) and job.status in (STATUS_DONE, STATUS_SEEDING):
+            seeding_on = job.status == STATUS_SEEDING
             for btn in self.query(".btn-seed"):
-                btn.label = "● ALLOW SEEDING" if allow_seed else "○ ALLOW SEEDING"  # type: ignore[attr-defined]
-                if allow_seed:
+                btn.label = "● SEED" if seeding_on else "○ SEED"  # type: ignore[attr-defined]
+                if seeding_on:
                     btn.add_class("selected")
                 else:
                     btn.remove_class("selected")

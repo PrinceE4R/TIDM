@@ -548,14 +548,25 @@
         stack.unshift(event.target);
       }
 
+      const imageCandidates = [];
       for (const node of stack) {
         if (!node || node.nodeType !== 1) continue;
         const tag = (node.tagName || "").toUpperCase();
-        if (!imageUrl && tag === "IMG") {
-          imageUrl = bestImageSrc(node);
+        if (tag === "IMG") {
+          const best = bestImageSrc(node);
+          const rawSrc = absoluteHttpUrl(node.src || "");
+          const curSrc = absoluteHttpUrl(node.currentSrc || "");
+          if (best) imageCandidates.push(best);
+          if (rawSrc && rawSrc !== best) imageCandidates.push(rawSrc);
+          if (curSrc && curSrc !== best) imageCandidates.push(curSrc);
+          if (!imageUrl && best) imageUrl = best;
         }
-        if (!imageUrl && tag === "PICTURE") {
-          imageUrl = bestImageSrc(node.querySelector("img"));
+        if (tag === "PICTURE") {
+          const pImg = bestImageSrc(node.querySelector("img"));
+          if (pImg) {
+            imageCandidates.push(pImg);
+            if (!imageUrl) imageUrl = pImg;
+          }
         }
         if (!videoUrl && tag === "VIDEO") {
           videoUrl = mediaElementSrc(node);
@@ -565,10 +576,22 @@
         }
         if (!linkUrl && tag === "A" && node.href && isHttpUrl(node.href)) {
           linkUrl = node.href;
+          try {
+            const u = new URL(node.href);
+            if (/^(?:www\.)?google\.[a-z.]+$/i.test(u.hostname) && u.pathname === "/imgres") {
+              const imgParam = u.searchParams.get("imgurl") || "";
+              if (isHttpUrl(imgParam)) imageCandidates.push(imgParam);
+            }
+          } catch (_err) {
+            // Ignore malformed link
+          }
         }
         if (!imageUrl) {
           const bg = cssBgImageUrl(node);
-          if (bg) imageUrl = bg;
+          if (bg) {
+            imageCandidates.push(bg);
+            imageUrl = bg;
+          }
         }
       }
 
@@ -580,11 +603,19 @@
         timestamp: Date.now()
       };
 
-      if (imageUrl && chrome.runtime && chrome.runtime.sendMessage) {
+      if (imageCandidates.length > 0 && chrome.runtime && chrome.runtime.sendMessage) {
         try {
-          chrome.runtime.sendMessage({ type: "TIDM_MARK_IMAGE_CONTEXT", url: imageUrl }, () => {
-            void chrome.runtime.lastError;
-          });
+          chrome.runtime.sendMessage(
+            {
+              type: "TIDM_MARK_IMAGE_CONTEXT",
+              url: imageCandidates[0],
+              urls: Array.from(new Set(imageCandidates)),
+              pageUrl: location.href
+            },
+            () => {
+              void chrome.runtime.lastError;
+            }
+          );
         } catch (_err) {
           // Ignore if extension reloaded
         }

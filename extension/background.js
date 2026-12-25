@@ -2,15 +2,87 @@ const HOST_NAME = "com.tidm.host";
 const MENU_ID = "tidm-download";
 const MENU_CONTEXTS = ["link", "image", "video", "audio", "page", "frame"];
 const STORAGE_KEY_AUTO = "autoCaptureDownloads";
+const STORAGE_KEY_IMG_CTX = "recentImageContextState";
 
 let autoCaptureEnabled = false;
 const handledDownloadIds = new Set();
-// Recently right-clicked <img> URLs so "Save image as..." is never hijacked by auto-capture
+// Recently right-clicked <img> URLs persisted in chrome.storage.session (survives MV3 worker sleep)
 const recentImageContextUrls = new Map(); // url -> expiresAtMs
-const IMAGE_CONTEXT_TTL_MS = 120 * 1000;
+let lastImageRightClick = { pageUrl: "", origin: "", atMs: 0 };
+const IMAGE_CONTEXT_TTL_MS = 180 * 1000;
 
 const IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|avif|bmp|svg|ico|tiff?|jfif)(?:$|[?#])/i;
 const IMAGE_QUERY_FORMAT_RE = /[?&](?:format|fm|ext)=(jpe?g|png|webp|gif|avif|bmp)(?:&|$)/i;
+const IMAGE_HOST_PATH_RE =
+  /^https?:\/\/(?:encrypted-tbn\d*\.gstatic\.com\/images|lh\d*\.googleusercontent\.com\/|pbs\.twimg\.com\/media\/)/i;
+const NON_IMAGE_EXT_RE =
+  /\.(zip|rar|7z|tar|gz|bz2|xz|zst|iso|dmg|pkg|exe|msi|apk|deb|rpm|appimage|pdf|epub|docx?|xlsx?|pptx?|csv|mp4|mkv|webm|mov|avi|flv|mp3|m4a|flac|wav|ogg|opus|torrent|whl)(?:$|[?#])/i;
+
+function unwrapGoogleImgRes(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  try {
+    const u = new URL(rawUrl);
+    if (/^(?:www\.)?google\.[a-z.]+$/i.test(u.hostname) && u.pathname === "/imgres") {
+      const target = u.searchParams.get("imgurl") || "";
+      if (/^https?:\/\//i.test(target)) return target;
+    }
+  } catch (_err) {
+    // Ignore malformed URLs
+  }
+  return "";
+}
+
+function originOf(rawUrl) {
+  try {
+    return new URL(rawUrl).origin;
+  } catch (_err) {
+    return "";
+  }
+}
+
+function persistImageContext() {
+  if (!chrome.storage || !chrome.storage.session) return;
+  const now = Date.now();
+  const urlsObj = {};
+  for (const [k, exp] of recentImageContextUrls.entries()) {
+    if (exp > now) urlsObj[k] = exp;
+  }
+  try {
+    chrome.storage.session.set({
+      [STORAGE_KEY_IMG_CTX]: { urls: urlsObj, last: lastImageRightClick }
+    });
+  } catch (_err) {
+    // Ignore storage errors
+  }
+}
+
+function hydrateImageContext() {
+  return new Promise((resolve) => {
+    if (!chrome.storage || !chrome.storage.session) {
+      resolve();
+      return;
+    }
+    chrome.storage.session.get({ [STORAGE_KEY_IMG_CTX]: null }, (items) => {
+      if (chrome.runtime.lastError || !items || !items[STORAGE_KEY_IMG_CTX]) {
+        resolve();
+        return;
+      }
+      const state = items[STORAGE_KEY_IMG_CTX];
+      const now = Date.now();
+      if (state.urls && typeof state.urls === "object") {
+        for (const [k, exp] of Object.entries(state.urls)) {
+          if (typeof exp === "number" && exp > now) {
+            recentImageContextUrls.set(k, exp);
+          }
+        }
+      }
+      if (state.last && typeof state.last.atMs === "number" && now - state.last.atMs < IMAGE_CONTEXT_TTL_MS) {
+        lastImageRightClick = state.last;
+      }
+      resolve();
+    });
+  });
+}
 
 function hydrateAutoCapture() {
   return new Promise((resolve) => {
@@ -96,26 +168,45 @@ function isStreamingPage(url) {
   );
 }
 
-function markRecentImageContext(url) {
-  if (!isInterceptableHttpUrl(url)) return;
+function markRecentImageContext(urls, pageUrl) {
   const now = Date.now();
   // Prune expired
   for (const [k, exp] of recentImageContextUrls.entries()) {
     if (exp <= now) recentImageContextUrls.delete(k);
   }
-  recentImageContextUrls.set(url.trim(), now + IMAGE_CONTEXT_TTL_MS);
-  if (recentImageContextUrls.size > 50) {
+  const list = Array.isArray(urls) ? urls : [urls];
+  let markedAny = false;
+  for (const raw of list) {
+    if (!isInterceptableHttpUrl(raw)) continue;
+    const clean = raw.trim();
+    recentImageContextUrls.set(clean, now + IMAGE_CONTEXT_TTL_MS);
+    const unwrapped = unwrapGoogleImgRes(clean);
+    if (unwrapped) {
+      recentImageContextUrls.set(unwrapped, now + IMAGE_CONTEXT_TTL_MS);
+    }
+    markedAny = true;
+  }
+  if (markedAny || isInterceptableHttpUrl(pageUrl)) {
+    lastImageRightClick = {
+      pageUrl: isInterceptableHttpUrl(pageUrl) ? pageUrl.trim() : "",
+      origin: isInterceptableHttpUrl(pageUrl) ? originOf(pageUrl.trim()) : "",
+      atMs: now
+    };
+  }
+  while (recentImageContextUrls.size > 80) {
     const oldest = recentImageContextUrls.keys().next().value;
     recentImageContextUrls.delete(oldest);
   }
+  persistImageContext();
 }
 
 function wasRecentlyRightClickedImage(url) {
   if (!url) return false;
-  const exp = recentImageContextUrls.get(url.trim());
+  const clean = url.trim();
+  const exp = recentImageContextUrls.get(clean);
   if (!exp) return false;
   if (Date.now() > exp) {
-    recentImageContextUrls.delete(url.trim());
+    recentImageContextUrls.delete(clean);
     return false;
   }
   return true;
@@ -124,11 +215,36 @@ function wasRecentlyRightClickedImage(url) {
 function isImageDownload(item, targetUrl) {
   const mime = String(item.mime || "").toLowerCase();
   if (mime.startsWith("image/")) return true;
+  const candidates = [targetUrl, item.url || "", item.finalUrl || ""].filter(Boolean);
   if (item.filename && IMAGE_EXT_RE.test(item.filename)) return true;
-  if (IMAGE_EXT_RE.test(targetUrl)) return true;
-  if (IMAGE_QUERY_FORMAT_RE.test(targetUrl)) return true;
-  if (wasRecentlyRightClickedImage(targetUrl)) return true;
-  if (item.url && wasRecentlyRightClickedImage(item.url)) return true;
+  for (const u of candidates) {
+    if (IMAGE_EXT_RE.test(u) || IMAGE_QUERY_FORMAT_RE.test(u) || IMAGE_HOST_PATH_RE.test(u)) {
+      return true;
+    }
+    if (wasRecentlyRightClickedImage(u)) return true;
+    const unwrapped = unwrapGoogleImgRes(u);
+    if (unwrapped && (IMAGE_EXT_RE.test(unwrapped) || wasRecentlyRightClickedImage(unwrapped))) {
+      return true;
+    }
+  }
+  // Fallback for Chrome "Save image as..." where item.mime may be empty & CDN redirects/omits extension:
+  // If user right-clicked an image on the same page/origin recently and this download isn't a known archive/video/doc/app, skip!
+  const ageMs = Date.now() - (lastImageRightClick.atMs || 0);
+  if (ageMs >= 0 && ageMs < IMAGE_CONTEXT_TTL_MS) {
+    const hasExplicitNonImageExt =
+      (item.filename && NON_IMAGE_EXT_RE.test(item.filename)) ||
+      candidates.some((u) => NON_IMAGE_EXT_RE.test(u));
+    if (!hasExplicitNonImageExt) {
+      const ref = item.referrer || "";
+      const sameOrigin =
+        !ref ||
+        (lastImageRightClick.pageUrl && ref === lastImageRightClick.pageUrl) ||
+        (lastImageRightClick.origin && originOf(ref) === lastImageRightClick.origin);
+      if (sameOrigin && (!mime || mime === "application/octet-stream")) {
+        return true;
+      }
+    }
+  }
   return false;
 }
 
@@ -226,6 +342,7 @@ if (chrome.downloads && chrome.downloads.onCreated) {
 
     const enabled = await hydrateAutoCapture();
     if (!enabled) return;
+    await hydrateImageContext();
 
     const targetUrl = item.finalUrl || item.url || "";
     if (!isInterceptableHttpUrl(targetUrl)) return;
@@ -263,10 +380,13 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const ctx = (media && media.context) || {};
 
   let targetUrl = "";
+  const unwrappedLink = unwrapGoogleImgRes(info.linkUrl || "");
 
   // Respect EXACTLY what the user right-clicked on!
   if (info.mediaType === "image") {
-    if (info.srcUrl && isAllowedUrl(info.srcUrl)) {
+    if (unwrappedLink && isAllowedUrl(unwrappedLink)) {
+      targetUrl = unwrappedLink;
+    } else if (info.srcUrl && isAllowedUrl(info.srcUrl)) {
       targetUrl = info.srcUrl;
     } else if (ctx.imageUrl && isAllowedUrl(ctx.imageUrl)) {
       targetUrl = ctx.imageUrl;
@@ -283,6 +403,11 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     } else if (isAllowedUrl(pageUrl)) {
       targetUrl = pageUrl;
     }
+  } else if (unwrappedLink && isAllowedUrl(unwrappedLink)) {
+    // Google Images thumbnail wrapped inside <a href="/imgres?...&imgurl=...">
+    targetUrl = unwrappedLink;
+  } else if (ctx.imageUrl && isAllowedUrl(ctx.imageUrl) && /\/imgres\?/i.test(info.linkUrl || "")) {
+    targetUrl = ctx.imageUrl;
   } else if (info.linkUrl && isAllowedUrl(info.linkUrl)) {
     targetUrl = info.linkUrl;
   } else if (info.srcUrl && isAllowedUrl(info.srcUrl)) {
@@ -313,7 +438,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!msg) return;
 
   if (msg.type === "TIDM_MARK_IMAGE_CONTEXT") {
-    markRecentImageContext(msg.url);
+    markRecentImageContext(msg.urls || msg.url, msg.pageUrl || "");
     sendResponse({ ok: true });
     return;
   }

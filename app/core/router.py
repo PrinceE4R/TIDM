@@ -534,6 +534,23 @@ def _build_direct_result(url: str, probe: dict[str, Any], referer: Optional[str]
     )
 
 
+def _unwrap_google_imgres(source: str, referer: Optional[str]) -> tuple[str, Optional[str]]:
+    """Unwrap Google Images /imgres?...&imgurl=<real_image> URLs into the real image URL."""
+    try:
+        parsed = urllib.parse.urlparse(source)
+        host = (parsed.hostname or "").lower()
+        if re.match(r"^(?:www\.)?google\.[a-z.]+$", host) and parsed.path == "/imgres":
+            qs = urllib.parse.parse_qs(parsed.query)
+            img_vals = qs.get("imgurl") or []
+            if img_vals and img_vals[0].lower().startswith(("http://", "https://")):
+                ref_vals = qs.get("imgrefurl") or []
+                new_ref = ref_vals[0] if (ref_vals and ref_vals[0].lower().startswith(("http://", "https://"))) else referer
+                return img_vals[0], new_ref
+    except ValueError:
+        pass
+    return source, referer
+
+
 async def inspect_source(
     raw_source: str,
     referer: Optional[str] = None,
@@ -545,6 +562,7 @@ async def inspect_source(
     if not is_valid_source(source):
         raise ValueError("Enter a valid http(s):// URL, magnet:? link, or existing .torrent file path.")
 
+    source, referer = _unwrap_google_imgres(source, referer)
     lower = source.lower()
 
     # 1. Magnet link -> aria2

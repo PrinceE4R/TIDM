@@ -771,7 +771,7 @@ class TIDMApp(App[None]):
             await self.aria.stop_seeding(job.id)
             self._toast(f"Stopped seeding: {job.title}")
         elif act == "toggle_seeding":
-            new_allow = not bool(job.options.get("allow_seeding", False))
+            new_allow = job.status != STATUS_SEEDING
             msg = await self.aria.set_allow_seeding(job.id, new_allow)
             self._toast(msg)
         elif act == "resume":
